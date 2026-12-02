@@ -1,13 +1,107 @@
 module.exports = {
   apps: [
     {
-      name: "vendor-backend",
-      script: "server.js",
-      watch: true,   // enable auto reload
-      ignore_watch: ["node_modules", "uploads", "logs"],
+      name: 'vendor-api-gateway',
+      cwd: './vendor-backend-api-gateway',
+      script: 'dist/main.js',
       env: {
-        NODE_ENV: "development",
+        NODE_ENV: 'production',
+        PORT: 6001
       },
+      autorestart: true,
+      watch: false,
+      max_memory_restart: '500M'
     },
-  ],
+
+    {
+      name: 'vendor-activity-service',
+      cwd: './vendor-backend-activity-service',
+      script: 'dist/main.js',
+      env: {
+        NODE_ENV: 'production',
+        PORT: 6008
+      },
+      autorestart: true,
+      watch: false,
+      max_memory_restart: '500M'
+    },
+
+    {
+      name: 'vendor-identity-service',
+      cwd: './vendor-backend-identity-service',
+      script: 'dist/main.js',
+      env: {
+        NODE_ENV: 'production',
+        PORT: 6002
+      },
+      autorestart: true,
+      watch: false,
+      max_memory_restart: '500M'
+    },
+
+    {
+      name: 'vendor-notification-service',
+      cwd: './vendor-backend-notification-service',
+      script: 'dist/main.js',
+      env: {
+        NODE_ENV: 'production',
+        PORT: 6007
+      },
+      autorestart: true,
+      watch: false,
+      max_memory_restart: '500M'
+    },
+
+    {
+      name: 'vendor-payment-service',
+      cwd: './vendor-backend-payment-service',
+      script: 'dist/main.js',
+      env: {
+        NODE_ENV: 'production',
+        PORT: 6006
+      },
+      autorestart: true,
+      watch: false,
+      max_memory_restart: '500M'
+    },
+
+    {
+      name: 'vendor-subscription-service',
+      cwd: './vendor-backend-subscription-service',
+      script: 'dist/main.js',
+      env: {
+        NODE_ENV: 'production',
+        PORT: 6005
+      },
+      autorestart: true,
+      watch: false,
+      max_memory_restart: '500M'
+    },
+
+    {
+      name: 'vendor-admin-service',
+      cwd: './vendor-backend-vendor-admin-service',
+      script: 'dist/main.js',
+      env: {
+        NODE_ENV: 'production',
+        PORT: 6004
+      },
+      autorestart: true,
+      watch: false,
+      max_memory_restart: '500M'
+    },
+
+    {
+      name: 'vendor-service',
+      cwd: './vendor-backend-vendor-service',
+      script: 'server.js',
+      env: {
+        NODE_ENV: 'production',
+        PORT: 6003
+      },
+      autorestart: true,
+      watch: false,
+      max_memory_restart: '500M'
+    }
+  ]
 };

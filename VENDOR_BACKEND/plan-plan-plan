@@ -1,0 +1,1693 @@
+RabbitMQ – Image to Text
+1. Queue – The Message Buffer
+A Queue is a storage unit that holds messages until they are consumed.
+
+Think of it as a FIFO (First-In, First-Out) message buffer.
+
+Messages stay in the queue until:
+- A consumer retrieves and acknowledges them.
+- The message expires (TTL).
+- The queue is deleted.
+Key Properties
+Property	Description
+Durable	Survives broker restarts
+Exclusive	Used only by one connection
+Auto-delete	Deleted when no consumers remain
+TTL	Message expiry time
+DLX	For failed messages
+Lazy mode	Stores on disk to save RAM
+Responsibilities
+- Hold messages safely until processed.
+- Manage message order and delivery.
+- Support reliability (ACK, persistence, DLQ).
+- Support scaling (multiple consumers).
+Queue Declaration
+await channel.assertQueue('orderQueue', {
+    durable: true,
+    exclusive: false,
+    autoDelete: false,
+    arguments: {}
+});
+2. Consumer
+A Consumer is an application or service that reads messages from a queue and processes them.
+
+It connects to RabbitMQ, subscribes to a queue, and waits for new messages to arrive.
+Consumers can:
+- Auto-acknowledge messages (less reliable).
+- Manually acknowledge after processing (recommended).
+- NACK messages to requeue or send to DLQ.
+Example
+channel.consume('orderQueue', (msg) => {
+    const order = JSON.parse(msg.content.toString());
+
+    console.log("Processing order:", order.orderId);
+
+    // Simulate processing
+    channel.ack(msg);
+});
+Flow
+1. RabbitMQ delivers message → Consumer.
+2. Consumer processes it.
+3. Consumer sends ACK → RabbitMQ removes message.
+ACK / NACK
+channel.ack(msg);
+channel.nack(msg, false, true);
+channel.nack(msg, false, false);
+Code	Description
+channel.ack(msg)	Remove message from queue permanently
+channel.nack(msg, false, true)	Requeue message for retry
+channel.nack(msg, false, false)	Drop message (or send to DLQ)
+Consumer crashes before ACK	RabbitMQ requeues automatically
+Responsibilities
+- Retrieve and process messages.
+- Send ACK/NACK.
+- Handle retries or DLQ.
+- Scale horizontally for parallel processing.
+3. Binding
+Binding – The connection between exchange and queue
+
+A Binding is the rule that connects an exchange to a queue.
+
+It defines which messages go into which queue, based on routing keys or headers.
+
+Without bindings, exchanges can't route anything — they would just drop messages if no route exists.
+Example
+channel.bindQueue(
+    'emailQueue',
+    'order_exchange',
+    'order.email'
+);
+Whenever a producer sends a message to exchange order_exchange with routing key order.email, it will be routed to emailQueue.
+You can have:
+- One exchange bound to many queues.
+- One queue bound to many exchanges.
+- Multiple bindings for flexible routing.
+Example
+Exchange: order_events
+(key: order.created) → Queue: inventory
+(key: order.created) → Queue: email
+4. Channel and Connection
+Channel
+A lightweight virtual connection inside a TCP connection.
+- You can have multiple channels per connection.
+- Used for publishing, consuming, and managing queues.
+- Opening/closing TCP connections is expensive; channels are cheap.
+Example
+One app
+   ↓
+One TCP connection
+   ↓
+Multiple channels for producers/consumers
+Connection
+A real TCP connection between your app and RabbitMQ broker.
+- Established using AMQP protocol (amqp://localhost:5672).
+- RabbitMQ allows multiple concurrent connections from different apps or services.
+5. Topic Exchange
+Routes messages based on pattern matching of the routing key.
+
+Routing keys are dot-separated words.
+Pattern Examples
+- *.created → matches order.created, user.created.
+- user.# → matches all events starting with user.
+DEMO – Topic Exchange Hands-On
+6. AMQP (Advanced Message Queuing Protocol)
+AMQP stands for Advanced Message Queuing Protocol.
+
+It's the standard communication protocol used by RabbitMQ (and other brokers like Qpid, ActiveMQ).
+
+Just like HTTP defines how browsers talk to servers, AMQP defines how message producers, brokers, and consumers communicate.
+
+RabbitMQ is a message broker implementation of AMQP.
+AMQP Defines
+Layer	Purpose
+Connection Layer	How clients connect/authenticate (TCP)
+Session Layer (Channels)	How virtual channels are managed
+Messaging Layer	How messages are routed, acknowledged, etc.
+AMQP Communication
+- Messages are published (with routing key, exchange).
+- Brokers store and forward messages.
+- Consumers ACK/NACK messages.
+- Reliability, persistence, and confirmations work.
+Example AMQP Command Flow
+channel.publish(
+    "orders_exchange",
+    "order.created",
+    Buffer.from("data")
+);
+Under the hood, RabbitMQ translates it into AMQP frames like:
+
+Basic.Publish
+- Exchange: orders_exchange
+- Routing key: order.created
+- Properties: delivery_mode=2
+- Body: data
+And when the consumer receives it:
+
+Basic.Deliver
+- Queue: orders
+- Consumer Tag: 1234
+- Body: data
+All this communication happens as binary AMQP frames over the TCP connection.
+7. SPOF in RabbitMQ
+A standalone RabbitMQ node = SPOF (Single Point of Failure).
+
+A single RabbitMQ node is a SPOF by default.
+
+But you can make it highly available using:
+- Clustering
+- Mirrored queues
+- Quorum queues
+- Federation / Shovel setups
+8. Performance and Scalability
+RabbitMQ is fast, but not as fast as Kafka.
+
+Typical throughput: ~50K–100K messages/sec/node (depends on hardware).
+
+For millions of messages/sec → use Kafka.
+Ways to Scale
+- Horizontal Scaling: Add more nodes (RabbitMQ cluster).
+- Sharding: Divide queues among nodes.
+- Consumers Scaling: Add more consumers for load balancing.
+9. Priority Queue
+Messages can have a priority level (integer).
+
+Higher-priority messages are delivered first, even if others arrived earlier.
+Setup
+await channel.assertQueue('priorityQueue', {
+    arguments: {
+        'x-max-priority': 10
+    }
+});
+Producer
+channel.sendToQueue(
+    'priorityQueue',
+    Buffer.from('Urgent task'),
+    { priority: 8 }
+);
+Use Cases
+- Payment alerts.
+- Urgent notifications.
+- Critical updates.
+10. Dead Letter Queue (DLQ)
+Stores failed messages that couldn't be processed successfully.
+
+Typically connected via a Dead Letter Exchange (DLX).
+Setup
+await channel.assertQueue('mainQueue', {
+    arguments: {
+        'x-dead-letter-exchange': 'dlx_exchange',
+        'x-dead-letter-routing-key': 'dead.msg'
+    }
+});
+await channel.assertQueue('dlqQueue');
+
+await channel.bindQueue(
+    'dlqQueue',
+    'dlx_exchange',
+    'dead.msg'
+);
+Use Cases
+- Error handling.
+- Retries.
+- Message auditing.
+11. Lazy Queue
+Stores messages on disk immediately instead of memory.
+- Reduces RAM usage when message volume is high.
+- Slightly slower, but very memory efficient.
+Setup
+await channel.assertQueue('lazyQueue', {
+    arguments: {
+        'x-queue-mode': 'lazy'
+    }
+});
+Use Cases
+- Large queues.
+- Background workloads.
+- High backlog systems.
+If you'd like, I can also convert these RabbitMQ notes into structured interview notes with practical Node.js examples, keeping all these topics together.
+See another version
+
+
+
+
+
+indempotemcy
+API Rate limiting 
+JWT
+JEST
+
+implement => stream, buffer
+error log. request, response  -> morgan , gafnaa
+
+OAUTH LOGIN 
+
+auto complete
+fussy seraching
+
+elastic serach
+MULTIPLE PAYMENT SERVICE => part of adapter design pattern 
+in case of one payment service down , we can use another service
+bull MQ for radies in node js
+Prisma for default function no need to write query
+rotated refresh token
+
+
+auth middelware
+cors middleware
+error middleware
+req middleware
+add /health
+
+## System-design baseline (2026-12)
+
+The completed design is in [design/README.md](./design/README.md) and [design/00-system-design.md](./design/00-system-design.md). Keep the existing microservice folders. Use NestJS + TypeScript for the gateway and new domain services. Keep `vendor-backend-vendor-service` on Express during the incremental migration; move it to NestJS only after contracts, repository boundaries and tests are in place. Do not use Next.js for backend services.
+
+Database ownership:
+
+- PostgreSQL: vendor identity, products/SKUs, inventory, subscriptions, payment ledger and order state.
+- MySQL: legacy compatibility only while data is migrated.
+- MongoDB: activity/audit, chat and flexible import/job documents.
+- Redis: cache, locks, BullMQ, rate limiting and short-lived session state.
+- Elasticsearch/OpenSearch: rebuildable catalog search index.
+
+Kafka carries product, inventory, price, order, payment and subscription facts. RabbitMQ handles notifications, webhooks, imports, retries and DLQs. Docker, AWS ECS/Fargate, RDS, ElastiCache, MSK, Amazon MQ, OpenSearch, S3, CloudWatch and Jenkins are the target delivery platform. The implementation and migration steps are in [design/sections/07-migration-plan.md](./design/sections/07-migration-plan.md).
+
+add custom errors in utils
+ADD CSRF
+Helmet
+cokkie parser
+cookies => http only , security true
+utils/
+│   ├── jwt.util.ts
+│   ├── response.util.ts
+│   ├── pagination.util.ts
+│   ├── date.util.ts
+│   └── password.util.ts
+use all status code
+even 300, 200, 400, 500, 100
+Idempotency
+
+
+
+
+Circuit Breaker
+use solid princincile
+while working with micro-service use  below 4 thing :
+1. Request ID
+2. Route Lookup
+3. Timeout
+4. Safe Errors
+handle ans send the API status code and response send mandatory for reach request whether is it success or fail
+JEST FOR EACH REQUEST
+redis inside, for graphic ui
+dock with ui of each service , like postgres, mysql , redis, etc...
+sent encrypt data with web-socket
+implement the opt for each login
+store  hash otp in redis with TTL
+
+
+
+with some methods like factory...
+asyncHandlers in node js with utility function:
+otp with rate limit, how much otp can send
+somewhere design pagination cursor based
+use redis for ratel imit counter to get centerlize counter for all apis
+
+
+const WINDOW_MS = 60 * 1000;
+const DEFAULT_LIMIT = 50;
+
+// In-memory counters: suitable for a single Node.js process.
+const counters = new Map();
+
+function getCounter(key, now) {
+    let entry = counters.get(key);
+
+    if (!entry || now >= entry.resetAt) {
+        entry = {
+            count: 0,
+            resetAt: now + WINDOW_MS,
+        };
+
+        counters.set(key, entry);
+    }
+
+    entry.count += 1;
+
+    return entry;
+}
+
+// Remove expired entries so the map does not grow forever.
+const cleanupTimer = setInterval(() => {
+    const now = Date.now();
+
+    for (const [key, entry] of counters) {
+        if (now >= entry.resetAt) {
+            counters.delete(key);
+        }
+    }
+}, 30_000);
+
+cleanupTimer.unref();
+
+function rateLimiter(req, res, next) {
+    const now = Date.now();
+
+    // req.ip should be configured correctly for your deployment.
+    const ip = req.ip || req.socket.remoteAddress || "unknown";
+
+    // These fields must be set by trusted authentication middleware.
+    const user = req.user || req.auth || {};
+
+    const userId = user.id ? String(user.id) : null;
+    const userType = user.role || user.userType || "anonymous";
+    const tenantId = user.tenantId
+        ? String(user.tenantId)
+        : null;
+
+    // Set this only after validating an API key or client credential.
+    const apiClientId = req.apiClient?.id
+        ? String(req.apiClient.id)
+        : null;
+
+    // Normalize the route pattern rather than using arbitrary query values.
+    const route = req.baseUrl + (req.route?.path || req.path);
+    const method = req.method;
+
+    // Each applicable dimension gets its own independent quota.
+    const checks = [
+        { name: "ip", key: ip:${ip}, limit: DEFAULT_LIMIT },
+        {
+            name: "user",
+            key: userId ? user:${userId} : null,
+            limit: DEFAULT_LIMIT,
+        },
+        {
+            name: "tenant",
+            key: tenantId ? tenant:${tenantId} : null,
+            limit: DEFAULT_LIMIT,
+        },
+        {
+            name: "api_client",
+            key: apiClientId ? client:${apiClientId} : null,
+            limit: DEFAULT_LIMIT,
+        },
+        {
+            name: "endpoint",
+            key: endpoint:${method}:${route}:user:${userId || "anonymous"},
+            limit: DEFAULT_LIMIT,
+        },
+    ].filter((item) => item.key !== null);
+
+    // Role is trusted policy metadata, not a shared counter identity.
+    // Add role-specific policies here if needed.
+    const results = checks.map((item) => {
+        const entry = getCounter(item.key, now);
+
+        return {
+            name: item.name,
+            limit: item.limit,
+            count: entry.count,
+            remaining: Math.max(0, item.limit - entry.count),
+            resetAt: entry.resetAt,
+        };
+    });
+
+    const exceeded = results.filter(
+        (item) => item.count > item.limit
+    );
+
+    const primary = results[0];
+
+    res.setHeader("RateLimit-Limit", primary.limit);
+    res.setHeader("RateLimit-Remaining", primary.remaining);
+    res.setHeader(
+        "RateLimit-Reset",
+        Math.max(0, Math.ceil((primary.resetAt - now) / 1000))
+    );
+
+    if (exceeded.length > 0) {
+        // Wait until the longest applicable exceeded window resets.
+        const retryAt = Math.max(
+            ...exceeded.map((item) => item.resetAt)
+        );
+
+        const retryAfter = Math.max(
+            1,
+            Math.ceil((retryAt - now) / 1000)
+        );
+
+        res.setHeader("Retry-After", retryAfter);
+
+        return res.status(429).json({
+            success: false,
+            status: 429,
+            error: {
+                code: "RATE_LIMIT_EXCEEDED",
+                message: "Too many requests. Please try again later.",
+                limit: DEFAULT_LIMIT,
+                windowSeconds: WINDOW_MS / 1000,
+                retryAfterSeconds: retryAfter,
+                exceededLimits: exceeded.map((item) => item.name),
+            },
+            request: {
+                method,
+                endpoint: route,
+                userId,
+                userType,
+                tenantId,
+                apiClientId,
+            },
+            timestamp: new Date().toISOString(),
+        });
+    }
+
+    next();
+}
+
+module.exports = rateLimiter;
+
+
+
+handle the cors with preflite
+use circuit breaker
+use circuit breaker
+With backoff  and fallack handling
+AG UI
+use normalization for dashboard query , use summery table
+use postgreass sql 
+with docker 
+and docker ui for postgreass 
+
+along with redis in docker 
+with ui of redis from doker
+
+
+const sleep = (ms) =>
+  new Promise((resolve) => setTimeout(resolve, ms));
+
+async function retryDatabaseUpdate(payment, maxRetries = 3) {
+  for (let attempt = 1; attempt <= maxRetries; attempt++) {
+    try {
+      // Only database operations are retried.
+      await db.transaction(async (trx) => {
+        await trx("payments")
+          .where({ id: payment.id })
+          .update({
+            status: "SUCCESS",
+            gateway_payment_id: payment.gatewayPaymentId
+          });
+
+        await trx("subscriptions")
+          .where({ id: payment.subscriptionId })
+          .update({ status: "ACTIVE" });
+      });
+
+      console.log("Database update successful");
+      return;
+
+    } catch (error) {
+      console.error(Attempt ${attempt} failed);
+
+      if (attempt === maxRetries) {
+        // Save for durable background recovery.
+        throw error;
+      }
+
+      // Wait 1 second, then 2 seconds, etc.
+      await sleep(1000 * attempt);
+    }
+  }
+}
+This retry mechanism is used when the third-party payment succeeds, but the database transaction fails to commit. In this case, we retry only the database transaction without calling the payment gateway again, preventing duplicate payments.
+
+
+
+SYSTEM DESIGN : 
+
+async function processTransaction(pool, patientId, medicineId) {
+  const maxAttempts = 3;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const connection = await pool.getConnection();
+
+    try {
+      await connection.beginTransaction();
+
+      // Always acquire locks in a consistent order.
+      await connection.execute(
+        `UPDATE patients
+         SET outstanding_amount = outstanding_amount - 500
+         WHERE patient_id = ?`,
+        [patientId]
+      );
+
+      await connection.execute(
+        `UPDATE medicine_stock
+         SET quantity = quantity - 1
+         WHERE medicine_id = ? AND quantity > 0`,
+        [medicineId]
+      );
+
+      await connection.commit();
+      return { success: true };
+    } catch (error) {
+      await connection.rollback();
+
+      const isDeadlock = error.code === "ER_LOCK_DEADLOCK";
+
+      if (!isDeadlock || attempt === maxAttempts) {
+        throw error;
+      }
+
+      // Brief randomized delay before retrying.
+      const delay = 50 * attempt + Math.random() * 100;
+      await new Promise(resolve => setTimeout(resolve, delay));
+    } finally {
+      connection.release();
+    }
+  }
+}
+
+Consistent lock ordering prevents many circular-wait patterns.
+
+handel the dead lock
+
+
+
+use database connection pooling
+System design : Zookeeper and Cassandra 
+Use for ca ap
+
+detect the failure, choose the consistency policy, protect against duplicate writes, and recover the replicas when the network returns.
+SYSTEM DESIG : consistent hashing.
+multiple Redis server for manage if one Redis server is crash he what 
+so we can use like load Balancer
+
+Redis Cluster with multiple nodes	Data is partitioned across nodes, increasing aggregate capacity
+manage hot key in redis
+
+
+app.get("/health", (req, res) => {
+  res.status(200).json({
+    status: "healthy"
+  });
+});
+AWS CDN for same ip address for multiple location / region
+
+
+USE load balancer 
+L4 and L7 how to implemnet
+use Elasticsearch in project
+
+
+Why is Redis single-threaded?
+
+
+
+cassandra :
+Hinted handoff: Cassandra temporarily saves hints for writes missed by a node and replays them when possible.
+Anti-entropy repair: Cassandra compares replica data and fixes differences.
+sharding
+
+
+
+file upload types S3 :
+Chunking — splitting a large file into smaller pieces.
+Multipart upload — uploading those pieces and assembling them into one object in storage.
+Resumable upload — continuing from where an interrupted upload stopped.
+Checksum verification — verifying that uploaded data has not been corrupted or altered unexpectedly.
+
+
+Real production problems and how to solve them
+Problem 1: Internet disconnects
+
+Solution: persist the session identifier, query the actual uploaded parts, and retry only missing or incomplete parts.
+
+
+Problem 2: Pre-signed URL expires
+
+Solution: authenticate the user again as needed and issue a fresh URL for the same valid upload session and part. The URL's expiration must be consistent with the session's remaining lifetime.
+
+
+Problem 3: The completion request is sent twice
+
+Solution: make completion idempotent at the application level. Track state transitions, safely handle repeated requests, and reconcile uncertain outcomes with S3.
+
+
+Problem 4: A user uploads a malicious file
+
+Solution: restrict upload permissions, use controlled object keys, validate actual file content, scan where appropriate, and keep unverified uploads private.
+
+
+Problem 5: Abandoned uploads waste storage
+
+Solution: configure S3 lifecycle rules to abort incomplete multipart uploads after an appropriate period, and clean up expired application sessions.
+
+
+
+
+use Pre-signed URLs
+Direct S3/CDN delivery
+image/video processing pipeline
+CAP Theorem
+Content-Addressable Storage
+
+
+
+1. Pre-signed URL
+Problem: 1,000 users upload photos. If every photo passes through your Node.js server, your server becomes overloaded.
+User uploads photo → Node.js asks S3 for permission → User uploads directly to S3
+- What: A temporary link that allows someone to upload or download a file.
+- Real scenario: Your server gives React a temporary upload link. React uploads the photo directly to S3.
+- When complicated: The link expires, or someone misuses it.
+- Solution: Use short expiry times, restrict the file and operation, and validate uploads.
+Remember: Your server gives permission; the file travels directly to storage.
+2. Multipart upload
+Problem: A user uploads a 5 GB video. Uploading the whole video as one piece is risky.
+5 GB video
+Part 1
+
+Part 2
+
+Part 3
+
+
+Storage combines the parts into one file
+
+- What: Divide a large upload into smaller pieces.
+- Real scenario: Upload a 5 GB video as multiple parts.
+- When complicated: One part fails during upload.
+- Solution: Retry only the failed part, not the entire video.
+Remember: Multipart upload makes large uploads easier and more reliable.
+3. Resumable upload
+Problem: Your internet stops when 80% of a video is uploaded.
+- What: Continue an interrupted upload from where it stopped.
+- Real scenario: You uploaded 800 MB of a 1 GB video. After reconnecting, you upload only the remaining data.
+- When complicated: The server forgets which parts were uploaded.
+- Solution: Save upload progress and the upload ID; check which parts are still missing.
+Remember: Multipart means uploading in pieces; resumable means continuing after interruption. They often work together.
+4. Chunking
+Problem: A user changes a small part of a large file. Uploading everything again wastes time and internet data.
+Original file: A | B | C | D
+
+Modified file: A | B | C | D*
+
+Reuse A, B, C; upload only D* when the chunking scheme allows it.
+
+- What: Split a file into smaller pieces.
+- Real scenario: A cloud backup system updates only the changed pieces.
+- When complicated: Changing the file can shift chunk boundaries.
+- Solution: Use a suitable chunking method and identify chunks by their content.
+Remember: Chunking divides a file into pieces; it doesn't automatically guarantee that only changed pieces are uploaded.
+5. Checksum verification
+Problem: A file gets corrupted or incomplete during transfer.
+- What: Check whether the uploaded file matches the original.
+- Real scenario: Calculate a digital fingerprint before uploading and compare it with the received file's fingerprint.
+- When complicated: The fingerprints don't match.
+- Solution: Reject the corrupted data and upload it again.
+Remember: A checksum is like checking whether a parcel arrived intact. Use a suitable hash such as SHA-256 when strong integrity verification is needed.
+6. Upload → Queue → Workers → CDN
+Problem: A user uploads a video. Converting it into different video qualities takes time. If Node.js processes every video itself, users may experience slow responses.
+1. React / User
+
+Uploads a video
+
+2. Node.js API
+
+Accepts the request and coordinates the upload
+
+3. Original file in S3
+
+Stores the original video
+
+4. Queue (SQS / RabbitMQ / Kafka)
+
+Keeps a job waiting for processing
+
+5. Background workers
+
+Convert video into 360p, 720p, 1080p, etc.
+
+6. Processed files in S3
+
+Stores the converted versions
+
+7. CDN
+
+Delivers video quickly to users
+
+
+- What: Separate uploading, processing, and delivery.
+- Real scenario: YouTube accepts a video quickly while workers convert it in the background.
+- When complicated: A worker crashes, a job runs twice, or the queue becomes overloaded.
+- Solution: Retry failed jobs, make processing safe to repeat, monitor the queue, and scale workers as needed.
+Remember:
+- S3 = stores files.
+- Queue = waits for work.
+- Worker = performs the work.
+- CDN = delivers files quickly to users.
+7. Content-Addressable Storage (CAS)
+Problem: 100 users upload the exact same PDF. Storing 100 identical copies wastes storage.
+- What: Identify a file using a fingerprint calculated from its content.
+- Real scenario: The system stores one copy of the PDF and lets 100 authorized file records refer to it.
+- When complicated: The file changes, or one user deletes their copy while others still need it.
+- Solution: Changed content gets a new fingerprint; delete the stored object only when no valid references need it.
+Remember: Same content → same fingerprint → potentially one stored copy.
+
+Git uses this idea to identify and reuse content. Dropbox-like systems can use it for deduplication and efficient synchronization.
+
+Quick revision
+Concept	Remember it as
+Pre-signed URL	Temporary permission link
+Multipart upload	Upload a big file in pieces
+Resumable upload	Continue after interruption
+Chunking	Divide a file into pieces
+Checksum	Check whether data arrived correctly
+Queue	Waiting line for background work
+Workers	Background employees doing the job
+CDN	Delivers files quickly
+Content-addressable storage	Identify content by its fingerprint
+
+
+
+Geohashing vs QuadTree vs R-Tree
+
+to find the nearest vendor and in same city vendor for to show the produ deiver  within a hr or in same day
+manahe hot key in redis 
+formoserac seraching product  for some time period
+Elasticsearch / Lucene
+Keeping the search index synchronized with MySQL
+CSRF
+session hijacking
+HttpOnly
+
+
+
+
+
+
+Yes, I understand your scenario. You are describing session cookie theft and session replay.
+
+Imagine Instagram User A is already logged in. An attacker opens the browser's Developer Tools, inspects the Network tab, copies the authentication cookie or session token, and tries to use it in another browser to access User A's profile.
+1. How the attack works
+User A — Logged in
+
+Browser has a valid session cookie
+
+Attacker copies the cookie
+
+Using browser inspection tools or another theft method
+
+Attacker's browser
+
+Attempts to replay the stolen session
+
+If the server accepts it, the attacker may access the account.
+
+
+The important point is that a session cookie is often a bearer credential: whoever possesses a valid cookie may be treated as the authenticated user.
+
+Inspecting the Network tab is not itself a vulnerability. The risk is that a usable credential can be copied and replayed.
+2. How can you prevent this in your own application?
+The key is to make stolen sessions less useful and give the server a way to detect, expire, or revoke them.
+
+Solution 1: Rotate sessions and revoke old sessions
+
+When a user logs in, regenerate the session ID. If suspicious activity is detected, revoke the affected session on the server.
+
+Important: regenerating the cookie only in the original browser does not automatically invalidate a copied cookie unless the server invalidates the old session too.
+
+
+
+
+Solution 2: Use short-lived access tokens
+
+Give access tokens a limited lifetime. If an access token is stolen, its usefulness is limited by its expiry. Use refresh-token rotation and server-side revocation where appropriate.
+
+Note: a short lifetime alone does not prevent an attacker from using a stolen token immediately.
+
+
+
+
+Solution 3: Detect unusual devices and sessions
+
+Track a session's device and browser characteristics, login history, and unusual activity. If the same account suddenly appears in a suspicious context, require reauthentication or revoke the session.
+
+Do not rely only on IP addresses or browser fingerprints; both can change or be imitated.
+
+
+
+
+Solution 4: Require reauthentication for sensitive actions
+
+For password changes, email changes, or other high-risk actions, require the user to authenticate again or use MFA. This limits what a hijacked session can do.
+
+
+
+3. What about HttpOnly, Secure and SameSite?
+These cookie settings are important, but they do not solve your exact copy-and-paste scenario by themselves.
+Protection	Does it stop a copied cookie from being replayed?
+HttpOnly	No. It prevents JavaScript from reading the cookie, not a person copying it from browser tools.
+Secure + HTTPS	Protects the cookie in transit; does not prevent copying it from a compromised browser.
+SameSite	Helps protect against CSRF, not general session replay.
+Server-side session revocation	Yes, once the stolen session is invalidated.
+Device-bound authentication	Can help, if implemented with a genuine cryptographic binding mechanism.
+
+4. Can we bind a session to one device?
+You can implement stronger device-bound authentication using cryptographic keys, such as WebAuthn/passkeys, or an appropriately designed proof-of-possession protocol.
+
+However, simply saving a device ID, IP address, or browser fingerprint in the database is not strong device binding. An attacker may imitate some of these attributes.
+
+A robust design should verify proof that the client possesses a protected private key, rather than accepting a copied bearer token alone.
+5. If this is happening to an actual Instagram account
+Instagram is a third-party service, so you cannot modify its server-side session validation yourself. The account owner should:
+- Change their password if they suspect compromise.
+- Enable two-factor authentication.
+- Review logged-in devices and terminate unfamiliar sessions.
+- Secure the email account associated with Instagram.
+- Avoid sharing session cookies or authentication tokens.
+See the official Instagram account security guidance.
+
+
+
+
+In production, authenticate users, authorize every action, validate payloads, and use secure WebSockets (wss://).
+Concept	One-line meaning
+209. Active-active vs. active-passive	How multiple regions keep your application running.
+210. RPO vs. RTO	How much data you can lose and how long recovery can take.
+211. Data residency	Where customer data is legally and contractually allowed to live.
+212. Split-brain	Two regions wrongly accept conflicting writes as primary.
+213. Database failover	Safely switch to another database after a primary failure
+
+
+JWT, OAuth 2.0, RBAC, API security
+
+
+
+Choose REST when
+
+- You need straightforward CRUD operations.
+- Your endpoints have predictable response structures.
+- You want simple HTTP caching and monitoring.
+- Your application is a conventional backend service.
+
+
+Choose GraphQL when
+
+- Different clients need different combinations of data.
+- A screen needs information from multiple related resources.
+- You want a strongly typed API schema.
+- Your frontend needs flexibility without creating a new endpoint for every view.
+
+
+
+
+
+UNIT TESTING
+IMPLEMENTATION TESTING
+TED follow 
+break it for security and give the point of improvement
+is there any think you change that will be after to my current flow and current code just give what did you change for which can affect to my current flow
+now simulate 1000 of user and test and check what is getting break due to the concurrent user load and request
+load testing
+Add headroom for traffic spikes and failures.
+Configure AWS Auto Scaling and monitor CPU, memory, latency, and database connections.
+circuit breaker
+Counter-question: Redis is down. Should you send every request directly to MongoDB?
+
+Answer: Not automatically. That could overload MongoDB. Use rate limits, controlled fallbacks, load shedding, and a database capacity limit.
+
+
+
+
+How to prevent chaos tests from causing a disaster:
+- Start in staging.
+- Set a strict blast radius and time limit.
+- Ensure redundancy and monitoring are ready.
+- Obtain appropriate approval for production tests.
+- Have an immediate abort mechanism.
+- Never randomly terminate critical infrastructure without understanding the consequences.
+Batch Processing vs. Stream Processing
+Data Warehouse vs. Data Lake vs. OLTP Database
+Topic	Remember this
+219. Batch vs. stream	Scheduled processing vs. continuous processing
+220. Warehouse vs. lake vs. OLTP	Analytics vs. raw historical storage vs. live transactions
+221. Analytics pipeline	Collect → queue → process → store → report
+222. Idempotency	Repeated event, single business effect
+
+
+
+
+GraphQL N+1 problem and DataLoader
+DataLoader
+Use Node.js with GraphQL query depth limits, query complexity limits, pagination, timeouts, rate limiting, DataLoader, and database indexes. Use persisted queries for known frontend operations where appropriate.
+
+Prefer REST for simple CRUD endpoints, file uploads, webhooks, or public resources that benefit from straightforward HTTP caching. Consider GraphQL when multiple clients need different combinations of related data.
+gRPC + Protobuf
+
+
+Concept	Main purpose	Main technology
+227. Optimistic UI	Instant updates with server correction	React, API
+228. Offline-first	Continue working without internet	IndexedDB, sync API
+229. Presence	Live cursors and online users	WebSockets, Redis
+230. Micro-frontends	Independent frontend teams and releases	React, Module Federation
+231. Client caching	Faster dashboards and fewer requests	TanStack Query, Redis
+admin like vendor service for the shipping service
+
+
+
+232. Mediator Pattern
+Behavioral Design Pattern
+1. What is it?
+Mediator means one central object manages communication between multiple objects instead of allowing them to communicate directly.
+
+Imagine an air traffic control tower.
+- Pilot A wants to land.
+- Pilot B wants to take off.
+- Pilot C wants to wait.
+Pilots don't communicate with every other pilot. They communicate with the control tower.
+2. Real E-commerce scenario
+Imagine a customer places an order.
+
+After placing the order, multiple services need to work:
+- Inventory Service: Reduce stock.
+- Payment Service: Process payment.
+- Notification Service: Send email.
+- Shipping Service: Prepare delivery.
+Without Mediator:
+Without Mediator
+Order Service
+Payment Service
+
+
+Inventory Service
+
+
+Email Service
+
+
+Shipping Service
+
+
+
+Too many direct dependencies and complicated communication.
+
+With Mediator:
+With Mediator
+Order Service
+
+Order Mediator
+
+Coordinates communication
+
+
+Payment
+
+Inventory
+
+Notification
+
+Shipping
+
+
+
+3. How to implement technically?
+Node.js example:
+class OrderMediator {
+  constructor(payment, inventory, email) {
+    this.payment = payment;
+    this.inventory = inventory;
+    this.email = email;
+  }
+
+  async placeOrder(order) {
+    await this.payment.process(order);
+
+    await this.inventory.reduceStock(order);
+
+    await this.email.sendConfirmation(order);
+  }
+}
+
+
+Now OrderMediator coordinates the different services.
+4. Advantages and disadvantages
+Advantages
+- Reduces direct dependencies.
+- Easier to maintain.
+- Centralizes communication.
+Disadvantages
+- Mediator can become very large.
+- Can become a single point of failure.
+- Too much business logic in one mediator creates complexity.
+5. Real project failure scenario
+Suppose Payment succeeds but Inventory fails.
+
+What happens?
+
+Customer's payment is completed, but the product is not reserved.
+
+Solution: Use Saga Pattern, retry mechanisms, idempotency and compensation (refund payment).
+6. Senior interview question
+Q: What happens if your Mediator becomes too big?
+
+Answer: I divide responsibilities into smaller mediators or domain-specific coordinators. For distributed microservices, I may use event-driven communication or Saga orchestration.
+Memento Pattern
+Behavioral Design Pattern
+1. What is it?
+Memento means save the previous state of an object so that you can restore it later.
+
+Think about Ctrl + Z in MS Word.
+
+You write:
+Hello
+
+
+Then:
+Hello World
+
+
+Then:
+Hello World !!!
+
+
+If you press Ctrl + Z, it restores the previous text.
+2. Real E-commerce scenario
+Imagine an Admin updates a product.
+
+Before:
+{
+  "name": "iPhone",
+  "price": 80000,
+  "stock": 20
+}
+
+
+After:
+{
+  "name": "iPhone",
+  "price": 75000,
+  "stock": 20
+}
+
+
+But the admin accidentally changes the price.
+
+You need to restore the previous price.
+
+Memento helps preserve previous states.
+3. Visualization
+Product state
+₹75,000
+Current price
+
+
+Saved Memento
+₹80,000
+Previous saved price
+
+
+Restore previous state
+₹80,000
+
+
+4. How to implement technically?
+TypeScript example:
+interface ProductVisitor {
+  visitPhysical(product: PhysicalProduct): number;
+  visitDigital(product: DigitalProduct): number;
+}
+
+class PhysicalProduct {
+  constructor(public price: number) {}
+
+  accept(visitor: ProductVisitor) {
+    return visitor.visitPhysical(this);
+  }
+}
+
+class DigitalProduct {
+  constructor(public price: number) {}
+
+  accept(visitor: ProductVisitor) {
+    return visitor.visitDigital(this);
+  }
+}
+
+class TaxVisitor implements ProductVisitor {
+  visitPhysical(product: PhysicalProduct) {
+    return product.price * 0.18;
+  }
+
+  visitDigital(product: DigitalProduct) {
+    return product.price * 0.18;
+  }
+}
+
+
+Here, TaxVisitor contains the tax calculation logic.
+
+Note: Tax rates here are illustrative, not actual tax advice.
+5. Advantages and disadvantages
+Advantages
+- Separates operations from data structures.
+- Makes adding new operations easier.
+- Keeps related operation logic together.
+Disadvantages
+- Adding new product types becomes difficult.
+- More classes and complexity.
+- Can be overkill for simple applications.
+6. Real project complication
+Tomorrow, you introduce a new product type: RentalProduct.
+
+Now every visitor interface and implementation may need updating.
+
+Solution: Use Visitor when product types are relatively stable but operations change frequently. If product types change frequently, simpler polymorphism or strategy-based designs may be better.
+7. Interview question
+Q: When would you use Visitor instead of Strategy?
+- Visitor: Add operations across different object types.
+- Strategy: Select different algorithms for the same kind of task.
+
+
+add reel servie and ui for product ral like myntra
+
+
+
+
+Flyweight Pattern
+Structural Design Pattern
+1. What is it?
+Flyweight means reuse common data instead of creating duplicate objects again and again.
+
+Imagine a game containing 1 million trees.
+
+Every tree has:
+- Color.
+- Shape.
+- Texture.
+- Position.
+- Size.
+But thousands of trees may share the same texture, color and shape.
+
+Why store the same data separately a million times?
+
+Store common data once and share it.
+2. Real E-commerce scenario
+Imagine an application with 1 million product records.
+
+Many products share:
+- Same category information.
+- Same brand information.
+- Same country information.
+- Same product-type configuration.
+Instead of repeatedly storing identical in-memory objects, you can reuse common immutable objects.
+3. Visualization
+Without Flyweight
+Tree 1
+
+Own texture
+
+
+Tree 2
+
+Own texture
+
+
+Tree 3
+
+Own texture
+
+
+Tree 4
+
+Own texture
+
+
+Tree 5
+
+Own texture
+
+
+Tree 6
+
+Own texture
+
+
+
+
+With Flyweight
+Shared tree texture
+
+Tree 1
+
+Shared texture
+
+
+Tree 2
+
+Shared texture
+
+
+Tree 3
+
+Shared texture
+
+
+Tree 4
+
+Shared texture
+
+
+Tree 5
+
+Shared texture
+
+
+Tree 6
+
+Shared texture
+
+
+
+
+4. How to implement technically?
+Node.js example:
+class CategoryFactory {
+  constructor() {
+    this.categories = new Map();
+  }
+
+  getCategory(name) {
+    if (!this.categories.has(name)) {
+      this.categories.set(name, {
+        name,
+        description: Category: ${name}
+      });
+    }
+
+    return this.categories.get(name);
+  }
+}
+
+const factory = new CategoryFactory();
+
+const category1 = factory.getCategory("Mobile");
+const category2 = factory.getCategory("Mobile");
+
+console.log(category1 === category2); // true
+
+
+Both products can share the same category object.
+5. Advantages and disadvantages
+Advantages
+- Reduces memory consumption.
+- Avoids duplicate objects.
+- Useful for large-scale object creation.
+Disadvantages
+- More complex object management.
+- Shared mutable data can cause bugs.
+- Not useful when objects are already small.
+6. Real project failure scenario
+One request changes the shared category name.
+
+Because multiple products use the same object, every product sees the changed name.
+
+Solution: Keep shared Flyweight data immutable. Store individual product-specific information separately.
+7. Interview question
+Q: Does Flyweight reduce database storage?
+
+Not necessarily.
+
+Its main purpose is reducing memory usage by sharing objects. Database normalization and storage optimization are separate concerns.
+
+
+
+Interpreter Pattern
+Behavioral Design Pattern
+1. What is it?
+Interpreter means building a small system that understands and executes simple rules or expressions.
+
+Imagine you want to create a discount rule:
+IF order_amount > 5000
+THEN discount = 10%
+
+
+Instead of hardcoding every condition into your application, you build a small rule engine.
+2. Real E-commerce scenario
+Your marketing team wants to create different discount rules:
+IF user_type = premium
+AND order_amount > 5000
+THEN discount = 20%
+
+
+Another rule:
+IF product_category = electronics
+THEN discount = 5%
+
+
+Without a rule engine, developers must continuously modify backend code.
+
+Interpreter helps your application understand these rules.
+3. Visualization
+Business rule
+orderAmount > 5000 AND userType == premium
+
+
+Rule Interpreter
+
+True
+
+False
+
+
+Execute the appropriate business action.
+
+4. How to implement technically?
+Simple Node.js example:
+function evaluateRule(order) {
+  return (
+    order.amount > 5000 &&
+    order.userType === "premium"
+  );
+}
+
+const order = {
+  amount: 8000,
+  userType: "premium"
+};
+
+if (evaluateRule(order)) {
+  console.log("Apply 20% discount");
+}
+
+
+This is a simple rule evaluator, not a full Interpreter Pattern implementation.
+
+A real interpreter can use an Abstract Syntax Tree (AST) to understand complex expressions.
+5. Advantages and disadvantages
+Advantages
+- Business rules can change independently.
+- Reduces repeated hardcoding.
+- Supports configurable conditions.
+Disadvantages
+- Complex to build.
+- Difficult to debug complicated expressions.
+- Security risks if arbitrary code is executed.
+6. Real project failure scenario
+An admin creates this rule:
+discount = 100%
+
+
+Now every customer receives free products.
+
+Solution:
+- Validate rules.
+- Set discount limits.
+- Restrict allowed operations.
+- Test rules before publishing.
+- Maintain rule versions and audit logs.
+Never execute arbitrary user-provided JavaScript using eval().
+7. Interview question
+Q: When do you need an Interpreter Pattern?
+
+When business requirements involve many configurable rules, conditions or expressions that should be evaluated dynamically.
+
+For very complex rules, consider an existing rule-engine library rather than building your own.
+
+
+
+Patterns that can become overkill
+Pattern	When it becomes overkill
+Mediator	Only two simple objects communicate
+Memento	You only need one simple previous value
+Visitor	You have only one or two simple object types
+Flyweight	Your application has no meaningful memory problem
+Interpreter	You have only two fixed business rules
+Null Object	Missing data should actually be treated as an error
+
+
+dry
+kiss
+GRASP
+Law of Demeter
+High Cohesion
+Information Expert
+Producer-Consumer Pattern
+Thread Pool / Worker Pool Pattern
+Read-Write Lock
+Thread-Safe Rate Limiter Class (In-process)
+Concurrent HashMap and Lock Striping
+Mocking vs Stubbing vs Faking
+
+
+
+Retry failed jobs.
+Use a Dead Letter Queue.
+Monitor queue length.
+Make workers idempotent.
+Kafka	RabbitMQ	SQS
+Real project scenario:
+
+Imagine your hospital has 10,000 patient appointments daily.
+- Kafka: Publish appointment-created events for billing, analytics and reporting.
+- RabbitMQ: Send individual email and report-generation tasks.
+- SQS: Process uploaded patient documents using AWS Lambda.
+Technical implementation:
+- Kafka: Node.js + KafkaJS.
+- RabbitMQ: Node.js + amqplib.
+- SQS: AWS SDK for JavaScript (@aws-sdk/client-sqs).
+Pub-Sub vs Point-to-Point Queue
+afka Topic, Partition, Consumer Group and Offset
+At-most-once vs At-least-once vs Exactly-once
+
+
+
+When does it become complicated?
+
+A message goes to DLQ because the email address is invalid.
+
+Even after retrying, it will still fail.
+
+Solution:
+- Store failure reason.
+- Track retry count.
+- Fix invalid data if possible.
+- Replay only after correction.
+- Monitor DLQ size.
+Retry with Backoff
+When does it become complicated?
+
+Payment request times out, but the gateway actually processed the payment.
+
+Retrying could charge the patient twice.
+
+Solution:
+- Use idempotency keys.
+- Check payment status before retrying.
+- Use exponential backoff with jitter.
+- Set maximum attempts.
+
+
+
+
+Retry Backoff
+Outbox Pattern
+Saga
+Saga Pattern (Choreography vs Orchestration)
+Distributed Locking (Redis / ZooKeeper)
+Leader Election Algorithm
+Vector Clocks / Logical Clocks
+Bloom FilterBloom Filter
+Consistent Hashing
+Heartbeat Mechanism and Failure Detection
+
+
+
+Building a Scalable Notification System Using Node.js, MySQL, Redis & BullMQ
+Prisma ORM
+Distributed event-based microservices
+Kubernetes, Docker, Azure
+TDD/BDD testing	Jest and testing exposure
+SSO (Single Sign-On)
+OAuth2
+RBAC vs ABAC
+
+
+
+
+LLD------------------
+
+MYSQL
+MONGODB
+Cassandra
+PostgreSQL
+add unit test with jest 
+for each function each operation, each API, each services
+
+
+Common Use Cases
+Organizations use Kafka for:
+- Real-time analytics
+- Microservice communication
+- Event sourcing
+- Change Data Capture (CDC)
+- Log aggregation
+- IoT telemetry ingestion
+- Fraud detection and monitoring systems
+- Data integration between operational and analytical systems
+When should you use which?
+Scenario	Preferred starting point
+Send welcome email in background	RabbitMQ
+Process image uploads	RabbitMQ
+Stream millions of transactions	Kafka
+Real-time analytics	Kafka
+Track cab GPS location events	Kafka
+Distribute background tasks	RabbitMQ
+Replay historical order events	Kafka
+
+Neither is universally better.
+
+
+
+Important production concepts
+If you want to work on senior-level Node.js applications, don't stop at Producer and Consumer.
+
+Learn these as well:
+Concept	Why you need it
+KRaft	Kafka cluster metadata management
+Replication	Broker failure protection
+Partitioning	Parallel processing
+Consumer Groups	Horizontal scaling
+Offset Management	Track message progress
+Rebalancing	Redistribute partitions
+Idempotency	Avoid duplicate business operations
+DLQ	Handle permanently failed messages
+Retry Strategy	Recover from temporary failures
+Saga	Manage distributed transactions
+Outbox Pattern	Reliable database-to-Kafka publishing
+Schema Registry	Manage event schemas
+Avro / Protobuf	Efficient structured event serialization
+Kafka Connect	Integrate Kafka with external systems
+Kafka Streams	Process streams of events
+ACL / SASL / TLS	Secure Kafka communication
+Prometheus / Grafana	Monitor Kafka
+Docker / Kubernetes	Deploy and operate Kafka applications
+
+
+
+
+KAFKA : 
+Multiple Consumers
+Publish-Subscribe Model.
+Event-Driven Architecture
+Order Service
+     |
+     v
+   Kafka
+     |
+     +------> Payment Service
+     |
+     +------> Inventory Service
+     |
+     +------> Email Service
+     |
+     +------> Analytics Service
+Saga Pattern
+Consider an e-commerce order:
+1. Create order.
+2. Reserve inventory.
+3. Process payment.
+4. Confirm shipment.
+Rabitmq 
+Retry and deadlock support
+
+
+
+KAFKA
+PROVIDER, CONSUMER, PATISTIONS
+handle duplication by consumers
+scale ques by multiple partitions
+providers according to the topics
+
+
+# PART E — LOW LEVEL DESIGN (LLD) / OBJECT-ORIENTED DESIGN (Days 20–27)
+
+## E1. OOP Fundamentals (every interviewer starts here for 5 YOE — don't skip)
+138. Explain the 4 pillars of OOP (Encapsulation, Abstraction, Inheritance, Polymorphism) with real code-level examples, not textbook definitions.
+139. Difference between Abstraction and Encapsulation (most candidates blur these — be precise).
+140. Compile-time (method overloading) vs Runtime polymorphism (method overriding) — with example.
+141. What is composition vs inheritance? Why do senior engineers say "favor composition over inheritance"? Give an example where inheritance breaks (diamond problem, fragile base class).
+142. What is an interface vs an abstract class? When do you use which (in Java/TypeScript/C#)?
+143. What is coupling and cohesion? Why do we want low coupling, high cohesion?
+Dependency Injection
+
+## E2. SOLID Principles (asked in almost every LLD round — be ready to code, not just define)
+144. *S* — Single Responsibility Principle: give a class that violates it and refactor it.
+145. *O* — Open/Closed Principle: show how Strategy pattern helps satisfy OCP.
+146. *L* — Liskov Substitution Principle: classic "Square extends Rectangle" violation example.
+147. *I* — Interface Segregation Principle: "fat interface" problem example.
+148. *D* — Dependency Inversion Principle: constructor injection example, how it enables testability/mocking.
+149. How do SOLID principles show up when designing a payment processing module with multiple payment methods?
+
+## E3. Design Patterns — Creational
+150. Singleton — thread-safe implementation (double-checked locking / eager init), why is Singleton sometimes considered an anti-pattern?
+151. Factory Method vs Abstract Factory — differences with example (Vehicle factory, UI theme factory).
+152. Builder Pattern — when object construction has many optional params (e.g., building a complex Pizza or HTTP Request object).
+153. Prototype Pattern — cloning objects, when is it useful?
+
+## E4. Design Patterns — Structural
+154. Adapter Pattern — integrating a legacy/third-party interface.
+155. Decorator Pattern — dynamically adding behavior (classic: Coffee/Pizza toppings, or middleware chains).
+156. Facade Pattern — simplifying a complex subsystem (e.g., a PaymentFacade wrapping multiple payment gateways).
+157. Proxy Pattern — lazy loading, access control, caching proxy.
+158. Composite Pattern — tree structures (e.g., File System: File and Folder).
+
+## E5. Design Patterns — Behavioral
+159. Strategy Pattern — interchangeable algorithms (e.g., sorting strategy, fare calculation strategy for cabs).
+160. Observer Pattern — pub-sub within an app (e.g., stock price ticker, notification listeners).
+161. State Pattern — object behavior changes with internal state (e.g., Order states: Placed → Shipped → Delivered; Elevator states: Idle/Moving/DoorOpen).
+162. Command Pattern — encapsulating a request as an object (undo/redo, job queue).
+163. Chain of Responsibility — request passed along a chain (e.g., middleware/validation pipeline, support ticket escalation).
+164. Template Method Pattern — algorithm skeleton with customizable steps.
+165. Iterator Pattern — how does a custom collection support for-each?
+166. Which 4 patterns show up most across LLD interviews? → *Strategy, State, Observer, Factory* — make sure these are rock solid.
+
+
+back ground  job
+
+
+for all above services handle exception 
+like service failed, server stoped, handle retry , handule while retry prevent duplicacy and all
+Problem 3 — Tight coupling
+Your Order Service knows too much about:
+- Payment Service
+- Inventory Service
+- Notification Service
+If you add another service such as Analytics, Order Service may need even more integrations.
+rabitmq in docker
+RabbitMQ messaging connection
+RabbitMQ Management UI
+
+
+Our RabbitMQ learning roadmap
+We will learn this step-by-step, using our e-commerce microservices project throughout.
+Level	Topics	Practical implementation
+Level 1	Basics	Broker, producer, consumer, queue, message
+Level 2	RabbitMQ architecture	Exchange, binding, routing key
+Level 3	Exchange types	Direct, Fanout, Topic, Headers
+Level 4	Node.js integration	amqplib, reusable RabbitMQ connection
+Level 5	Reliable messaging	ACK, NACK, prefetch, durable queues, persistent messages, publisher confirms
+Level 6	Error handling	Retry, backoff, dead-letter queue, poison messages
+Level 7	E-commerce	Order → Payment → Inventory
+Level 8	Distributed systems	Saga, compensation, event-driven architecture
+Level 9	Production patterns	Idempotency, Outbox Pattern, duplicate messages
+Level 10	Advanced	Priority queues, TTL, delayed retries, RPC
+Level 11	Scaling	Multiple consumers, concurrency, throughput, backpressure
+Level 12	Production	Docker, monitoring, security, clustering, high availability
+
+
+Redis advance 
+Add multi dimensional data
+Type of data type , multiple file tile store
+Kafka on advanced level for distributed systems , large level ,  through put
